@@ -187,6 +187,16 @@ Dấu * sau tên/mã = làm thêm ban ngày (thứ 7, sáng CN)"></textarea>
       <div class="row" style="margin-top:6px"><button class="btn" id="btnDutyTpl" type="button">Tải file Excel mẫu</button><label class="btn" for="dutyFile">Nạp lịch trực từ Excel</label><input type="file" id="dutyFile" accept=".xlsx,.xls,.csv" hidden><span class="hint" id="dutyInfo"></span></div>
       <h2 style="margin-top:18px">4. Bảng chấm công <span class="hint">(dùng cho CC01, CC02 · ký hiệu trực trong bảng chấm công không xét)</span></h2>
       <div class="row"><label class="btn" for="ccFile">Nạp bảng chấm công</label><input type="file" id="ccFile" accept=".xlsx,.xls" multiple hidden><button class="btn ghost" id="btnClearCC" type="button">Xóa</button><span class="hint" id="ccInfo"></span></div>
+          <h2 style="margin-top:18px">5. Lịch túc trực <span class="hint">(ngoài giờ hành chính, khi cần vẫn đến làm DVKT – không phải trực 24/24 · dùng cho TG06)</span></h2>
+      <div class="row" style="align-items:flex-end;gap:8px;flex-wrap:wrap">
+        <label class="f" style="margin:0"><span>Từ ngày</span><input type="date" id="tucTu"></label>
+        <label class="f" style="margin:0"><span>Đến ngày <small class="hint">(bỏ trống = 1 ngày)</small></span><input type="date" id="tucDen"></label>
+        <label class="f" style="margin:0;flex:1;min-width:260px"><span>Người túc trực (gõ tên hoặc số CCHN/GPHN)</span><input id="tucNg" list="tucNV" autocomplete="off" placeholder="vd: Nguyễn Văn A hoặc 006322"></label>
+        <datalist id="tucNV"></datalist>
+        <button class="btn" id="btnTucAdd" type="button">Thêm</button>
+      </div>
+      <div class="row" style="margin-top:6px"><span class="hint" id="tucInfo"></span><button class="btn ghost" id="btnTucClear" type="button">Xóa toàn bộ</button></div>
+      <div style="max-height:260px;overflow:auto;margin-top:6px"><table id="tblTuc"><thead><tr><th style="width:120px">Ngày</th><th>Người túc trực</th><th style="width:60px"></th></tr></thead><tbody></tbody></table></div>
     </div>
   </div>
   <div class="panel" style="margin-top:16px">
@@ -917,6 +927,13 @@ var GDE = (function () {
     String(S.ngayLe || '').split(/[\s,;]+/).forEach(function (x) { var d = dt(x); if (d) holidays[dkey(d)] = 1; });
     var duty = parseDuty(S.dutyText, C);
     var hasDuty = duty.days > 0 || duty.daysLT > 0;
+    var tucS = S.tucTruc || {}, hasTuc = Object.keys(tucS).some(function (k) { return tucS[k] && tucS[k].length; });
+    function onTuc(code, t) { // lịch túc trực: 7h ngày khai báo → 7h hôm sau
+      if (!t || !hasTuc) return false;
+      var a = tucS[dkey(dutyStart(t, dutyStartMin))]; if (!a) return false;
+      var cn = cchnNorm(code), nv = C.nv[cn];
+      return a.some(function (x) { return cchnNorm(x.c) === cn || (nv && nameKey(x.t) === nameKey(nv.ten)); });
+    }
     var dutyStartMin = hm(S.gioGiaoCa) || 420;
     var hTxt = Math.floor(dutyStartMin / 60) + 'h' + (dutyStartMin % 60 ? p2(dutyStartMin % 60) : '');
     // Khung làm việc trong ngày (từ đầu giờ sáng đến hết giờ chiều + thời gian kéo dài cho phép; giờ nghỉ trưa vẫn tính là đang làm)
@@ -1553,21 +1570,27 @@ var GDE = (function () {
       });
 
       // ---------- TG06: DVKT ngoài giờ, người thực hiện không có trong lịch trực ----------
-      if (hasDuty) {
-        var g6 = {};
+      if (hasDuty || hasTuc) {
+        var g6 = {}, g6t = {};
         records.forEach(function (r) {
           if (r.isKham || r.isGiuong || !r.tTH || workWin(r.tTH)) return;
           if (r.tCD && workWin(r.tCD) && dkey(r.tCD) === dkey(r.tTH) && r.tTH.getHours() < 21) return; // chỉ định trong giờ, làm tiếp sau giờ (mổ phiên kéo dài) – không phải ca trực
           // chỉ xét ngoài khung làm việc (không tính giờ nghỉ trưa, cho phép kéo dài sau giờ chiều)
           r.nth.forEach(function (c) {
             var nv = C.nv[cchnNorm(c)]; if (C.has.nv && (!nv || !allowCD[nv.cd])) return;
-            if (onDuty(c, r.tTH) !== false) return;
-            var k = c + '|' + dkey(dutyStart(r.tTH, dutyStartMin)); (g6[k] = g6[k] || []).push(r);
+            if (hasDuty && onDuty(c, r.tTH)) return;
+            var k = c + '|' + dkey(dutyStart(r.tTH, dutyStartMin));
+            if (onTuc(c, r.tTH)) { (g6t[k] = g6t[k] || []).push(r); return; }
+            (g6[k] = g6[k] || []).push(r);
           });
         });
         Object.keys(g6).forEach(function (k) {
           var a = g6[k], c = k.split('|')[0];
-          add('TG06', 'canhbao', a[0], nvTen(c) + ' thực hiện ' + a.length + ' DVKT ngoài giờ hành chính (ca trực ' + fmtD(dutyStart(a[0].tTH, dutyStartMin)) + ', vd: ' + a[0].ten + ' lúc ' + fmtDT(a[0].tTH) + ') nhưng không có trong lịch trực.', 'Bổ sung lịch trực/phân công thực tế hoặc sửa người thực hiện.', { who: c, whoRole: 'TH' });
+          add('TG06', 'canhbao', a[0], nvTen(c) + ' thực hiện ' + a.length + ' DVKT ngoài giờ hành chính (ca trực ' + fmtD(dutyStart(a[0].tTH, dutyStartMin)) + ', vd: ' + a[0].ten + ' lúc ' + fmtDT(a[0].tTH) + ') nhưng không có trong lịch trực, lịch túc trực.', 'Bổ sung lịch trực/túc trực hoặc phân công thực tế hoặc sửa người thực hiện.', { who: c, whoRole: 'TH' });
+        });
+        Object.keys(g6t).forEach(function (k) {
+          var a = g6t[k], c = k.split('|')[0];
+          add('TG06', 'luuy', a[0], nvTen(c) + ' thực hiện ' + a.length + ' DVKT ngoài giờ hành chính (ngày ' + fmtD(dutyStart(a[0].tTH, dutyStartMin)) + ', vd: ' + a[0].ten + ' lúc ' + fmtDT(a[0].tTH) + ') – có trong lịch TÚC TRỰC.', 'Có căn cứ: lưu lịch túc trực đã duyệt và ghi nhận được gọi đến làm dịch vụ khi BHXH yêu cầu.');
         });
       }
 
@@ -2000,7 +2023,7 @@ var GDE = (function () {
       var THU = ['Chủ nhật', 'thứ 2', 'thứ 3', 'thứ 4', 'thứ 5', 'thứ 6', 'thứ 7'], g = {};
       function hhmm(x) { return p2(Math.floor(x / 60)) + ':' + p2(x % 60); }
       function chk(c, t, r, vai) {
-        if (!c || !t || !workWin(t)) return; // ngoài khung làm việc đã có TG06 / KT_NB_73
+        if (!c || !t || isOffHours(t, S, holidays)) return; // chỉ xét TRONG giờ hành chính; ngoài giờ đã có KT_NB_73 (khám) / TG06 (DVKT) – tránh báo trùng
         var nv = C.nv[cchnNorm(c)]; if (!nv || (!nv.tgN && !nv.tgT)) return;
         var mi = t.getHours() * 60 + t.getMinutes(), why = '';
         if (nv.tgT && !nv.tgT[t.getDay()]) why = 'vào ' + THU[t.getDay()] + ' – không có trong ngày đăng ký (' + nv.tgTTxt + ')';
@@ -2323,6 +2346,7 @@ var DECUONG = [
     done: LS.get('gd.done', {}),
     off: LS.get('gd.off', {}),
     kh: LS.get('gd.kh', {}),
+    tuc: LS.get('gd.tuc', {}),
     cs: LS.get('gd.cs', {}),
     ben: LS.get('gd.ben', {}),
     result: null, shown: 200, sev: { loi: true, canhbao: true, luuy: false }
@@ -2448,6 +2472,7 @@ var DECUONG = [
   $('#btnClearCat').addEventListener('click', function () { state.cat = {}; LS.del('gd.cat'); IDB.del('gd.cat'); renderLoad(); toast('Đã xóa danh mục đã lưu.'); });
 
   function renderLoad() {
+    tucMap = null;
     var ul = $('#m01list');
     ul.innerHTML = state.m01.map(function (m, idx) {
       var lks = {}; m.recs.forEach(function (r) { lks[r.lk] = 1; });
@@ -2633,6 +2658,62 @@ var DECUONG = [
     });
   });
   $('#btnClearCC').addEventListener('click', function () { state.cc = {}; LS.del('gd.cc'); renderCC(); toast('Đã xóa bảng chấm công.'); });
+
+  // ---------- 5. Lịch túc trực: khai báo theo ngày, chọn người từ danh mục NVYT ----------
+  var tucMap = null;
+  function tucNV() {
+    if (tucMap) return tucMap;
+    var C = GDE.buildCatalogs({ nvyt: state.cat.nvyt && state.cat.nvyt.rows }), m = {}, html = '';
+    Object.keys(C.nv).forEach(function (k) {
+      var p = C.nv[k]; if (!p.cchn) return;
+      var v = p.ten + ' — ' + (p.khoa || p.mkh || '') + ' — ' + p.cchn;
+      m[v] = p; html += '<option value="' + esc(v) + '">';
+    });
+    $('#tucNV').innerHTML = html; tucMap = { byVal: m, C: C };
+    return tucMap;
+  }
+  function tucFind(txt) {
+    var T = tucNV(), v = String(txt || '').trim(); if (!v) return null;
+    if (T.byVal[v]) return T.byVal[v];
+    var n = GDE.nz(v), hit = Object.keys(T.byVal).filter(function (k) { var p = T.byVal[k]; return GDE.cchnNorm(p.cchn) === GDE.cchnNorm(v) || p.cchn.indexOf(v) === 0 || GDE.nameKey(p.ten) === GDE.nameKey(v) || GDE.nz(k).indexOf(n) >= 0; });
+    return hit.length === 1 ? T.byVal[hit[0]] : (hit.length ? { many: hit.length } : null);
+  }
+  function tucSave() { LS.set('gd.tuc', state.tuc); renderTuc(); }
+  function renderTuc() {
+    var ks = Object.keys(state.tuc).filter(function (d) { return state.tuc[d] && state.tuc[d].length; }).sort().reverse(), n = 0;
+    $('#tblTuc tbody').innerHTML = ks.map(function (d) {
+      n += state.tuc[d].length;
+      return '<tr><td>' + GDE.fmtD(new Date(d + 'T12:00')) + '</td><td><div class="chips">' + state.tuc[d].map(function (x, i) { return '<span class="chip" title="' + esc(x.c) + '">' + esc(x.t) + ' <button type="button" class="btn ghost" style="padding:0 4px;min-height:0" data-tucd="' + d + '" data-tuci="' + i + '" aria-label="Bỏ">×</button></span>'; }).join('') + '</div></td><td><button type="button" class="btn ghost" data-tucday="' + d + '">Xóa</button></td></tr>';
+    }).join('') || '<tr><td colspan="3" class="hint">Chưa khai báo ngày túc trực nào.</td></tr>';
+    $('#tucInfo').textContent = ks.length ? ks.length + ' ngày, ' + n + ' lượt người túc trực (tính từ 7h ngày đó đến 7h hôm sau, chỉ xét ngoài giờ hành chính).' : 'Khai báo người túc trực theo ngày; app coi người túc trực làm DVKT ngoài giờ là có căn cứ (TG06).';
+  }
+  (function () { var d = new Date(); $('#tucTu').value = GDE.dkey(d); })();
+  $('#tucNg').addEventListener('focus', function () { if (!state.cat.nvyt) toast('Nạp danh mục Nhân viên y tế (cổng) để chọn người túc trực.'); tucNV(); });
+  function tucAdd() {
+    var tu = $('#tucTu').value, den = $('#tucDen').value || tu;
+    if (!tu) { toast('Chọn ngày túc trực.'); return; }
+    if (den < tu) { var x = tu; tu = den; den = x; }
+    var p = tucFind($('#tucNg').value);
+    if (!p) { toast('Không tìm thấy "' + $('#tucNg').value + '" trong danh mục NVYT – chọn từ danh sách gợi ý.'); return; }
+    if (p.many) { toast('Có ' + p.many + ' người khớp – gõ thêm hoặc chọn đúng dòng trong danh sách gợi ý.'); return; }
+    var d = new Date(tu + 'T12:00'), end = new Date(den + 'T12:00'), cnt = 0;
+    if ((end - d) / 864e5 > 92) { toast('Khoảng ngày tối đa 3 tháng.'); return; }
+    for (; d <= end; d = new Date(+d + 864e5)) {
+      var k = GDE.dkey(d), a = state.tuc[k] = state.tuc[k] || [];
+      if (!a.some(function (x) { return GDE.cchnNorm(x.c) === GDE.cchnNorm(p.cchn); })) { a.push({ c: p.cchn, t: p.ten }); cnt++; }
+    }
+    $('#tucNg').value = ''; tucSave(); $('#tucNg').focus();
+    toast('Đã thêm ' + p.ten + ' vào ' + cnt + ' ngày túc trực. Bấm "Chạy kiểm tra" lại để áp dụng.');
+  }
+  $('#btnTucAdd').addEventListener('click', tucAdd);
+  $('#tucNg').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); tucAdd(); } });
+  $('#tblTuc').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.tucday) { delete state.tuc[b.dataset.tucday]; tucSave(); }
+    else if (b.dataset.tucd) { state.tuc[b.dataset.tucd].splice(+b.dataset.tuci, 1); if (!state.tuc[b.dataset.tucd].length) delete state.tuc[b.dataset.tucd]; tucSave(); }
+  });
+  $('#btnTucClear').addEventListener('click', function () { if (!confirm('Xóa toàn bộ lịch túc trực đã khai báo?')) return; state.tuc = {}; tucSave(); });
+  renderTuc();
   renderCC();
 
   // Bảng chấm trực (Mẫu C01a-HD): mỗi dòng 1 người (họ tên đầy đủ), cột = ngày 1..31, ô có ký hiệu = có trực; ký hiệu có dấu * = làm thêm thứ 7/sáng CN
@@ -2779,7 +2860,7 @@ var DECUONG = [
         var C = GDE.buildCatalogs({ dmdv: state.cat.dmdv && state.cat.dmdv.rows, nvyt: state.cat.nvyt && state.cat.nvyt.rows, ttb: state.cat.ttb && state.cat.ttb.rows, dmmay: state.cat.dmmay && state.cat.dmmay.rows });
         var runId = (function () { var p = xlPeriod({ recs: recs }); return p.tu + '_' + p.den; })();
         var khH = {}; Object.keys(state.kh).forEach(function (id) { if (id === runId) return; var d = state.kh[id].d; Object.keys(d).forEach(function (k) { khH[k] = (khH[k] || []).concat(d[k]); }); });
-        var res = GDE.run(recs, C, Object.assign({}, state.settings, { chamCong: ccIndex(), khHist: khH }), state.hist);
+        var res = GDE.run(recs, C, Object.assign({}, state.settings, { chamCong: ccIndex(), khHist: khH, tucTruc: state.tuc }), state.hist);
         res.runId = runId;
         (function () { // lưu lượt khám theo kỳ để KT_NB_52 cộng dồn; giữ 40 ngày
           var d = {}; Object.keys(res.khNew || {}).forEach(function (k) { d[k] = res.khNew[k]; });
@@ -2848,7 +2929,7 @@ var DECUONG = [
       if (/^(TG03|TB03|TG05|GT01|UT01|CD01|TR03|LX01)$/.test(c) && !hasCls) return 'Chưa nạp Mẫu 01 XN–CĐHA';
       if (c === 'TB03' && !R.recs.some(function (r) { return r.hasMayCol; })) return 'File chưa có cột MA_MAY (dùng file xuất trực tiếp)';
       if (c === 'TG04' && !hasPT) return 'Chưa nạp Mẫu 01 phẫu thuật';
-      if (c === 'TG06' && !String(state.settings.dutyText || '').trim()) return 'Chưa nạp lịch trực';
+      if (c === 'TG06' && !String(state.settings.dutyText || '').trim() && !Object.keys(state.tuc || {}).length) return 'Chưa nạp lịch trực / lịch túc trực';
       if (c === 'KB01' && !hasKham) return 'Chưa nạp Mẫu 01 tiền khám';
       if ((c === 'VT02' || c === 'VT03') && !hasDr) return 'Chưa nạp file thuốc–VTYT';
       if ((c === 'DM03' || c === 'VT02' || c === 'VT03') && !R.C.has.dv) return 'Chưa nạp danh mục DVKT';
